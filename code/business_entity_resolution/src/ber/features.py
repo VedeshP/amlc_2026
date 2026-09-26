@@ -90,6 +90,14 @@ def build_features(pairs: pl.DataFrame, s1: pl.DataFrame, pool: pl.DataFrame) ->
             v = _cpdist(a, b, SCORERS[n])
             v[empty.to_numpy()] = np.nan
             feats[f"{field}_{n}"] = v
+    # names without spaces: domain-style names ('brightindiamill.com') vs 'Bright (India) Mill'
+    nosp_l = df["name_core_l"].str.replace_all(" ", "", literal=True)
+    nosp_r = df["name_core_r"].str.replace_all(" ", "", literal=True)
+    empty = ((nosp_l == "") | (nosp_r == "")).to_numpy()
+    for n in ("ratio", "pratio"):
+        v = _cpdist(nosp_l, nosp_r, SCORERS[n])
+        v[empty] = np.nan
+        feats[f"name_nosp_{n}"] = v
     df = df.with_columns(pl.Series(k, v) for k, v in feats.items())
 
     # 2. set overlap on tokens and address numbers; cheap string facts
@@ -151,8 +159,58 @@ def build_features(pairs: pl.DataFrame, s1: pl.DataFrame, pool: pl.DataFrame) ->
     return df.drop([c for c in raw if c in df.columns])
 
 
-def feature_names(df: pl.DataFrame) -> list:
-    """Numeric model inputs = everything except keys, label and raw text fields."""
+def feature_names(df) -> list:
+    """Numeric model inputs = everything except keys, label and raw text fields.
+
+    `df`: a DataFrame, or a parquet schema (dict of column -> dtype)."""
     skip = {"source1_entity_id", "cand_id", "src", "label", "country"}
     raw = {f + s for f in PAIR_FIELDS for s in ("_l", "_r")}
-    return [c for c in df.columns if c not in skip and c not in raw]
+    cols = df.columns if isinstance(df, pl.DataFrame) else list(df)
+    return [c for c in cols if c not in skip and c not in raw]
+
+
+def slim_inputs(df: pl.DataFrame) -> pl.DataFrame:
+    """Only the columns build_features reads (a normalised frame also holds raw text)."""
+    keep = ["entity_id", *PAIR_FIELDS]
+    return df.select([c for c in keep if c in df.columns])
+
+
+def build_feature_shards(cand: pl.DataFrame, s1: pl.DataFrame, pool: pl.DataFrame, out_dir, prefix: str,
+                         chunk_s1: int = 100_000, verbose: bool = True) -> list:
+    """build_features in chunks of S1 entities, each chunk written to its own parquet shard.
+
+    Chunking by S1 is exact (group statistics only look inside one S1). Peak memory is one
+    chunk, and the model later streams the shards (model.ShardIter), so the full feature matrix
+    never has to fit in RAM. Features are float32. Returns the shard paths.
+    """
+    import gc
+    import time
+    from pathlib import Path
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    s1, pool = slim_inputs(s1), slim_inputs(pool)
+    ids = cand["source1_entity_id"].unique(maintain_order=True)
+    paths, t = [], time.time()
+    for i in range(0, len(ids), chunk_s1):
+        part = cand.join(pl.DataFrame({"source1_entity_id": ids.slice(i, chunk_s1)}),
+                         on="source1_entity_id", how="semi")
+        X = build_features(part, s1, pool)
+        X = X.with_columns(pl.col(feature_names(X)).cast(pl.Float32))
+        path = out_dir / f"{prefix}_{i // chunk_s1:03d}.parquet"
+        X.write_parquet(path)
+        paths.append(path)
+        if verbose:
+            print(f"  [{prefix}] shard {len(paths)}: {X.height:,} pairs ({time.time() - t:.0f}s)", flush=True)
+        del X, part
+        gc.collect()
+    return paths
+
+
+def shard_feature_names(paths) -> list:
+    """Union of feature columns over shards, in first-seen order (a blocker can be absent in one)."""
+    names = []
+    for p in paths:
+        for c in feature_names(pl.read_parquet_schema(p)):
+            if c not in names:
+                names.append(c)
+    return names

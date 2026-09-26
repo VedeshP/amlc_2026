@@ -113,3 +113,26 @@ def write_matching_results(df, path, list_col="matches"):
 
 def write_candidate_pairs(df, path, list_col="candidates"):
     write_id_lists(df, list_col, path, "candidate_entity_ids")
+
+
+def find_artifact(name: str):
+    """First file called `name`: this run's ARTIFACTS_DIR, then attached Kaggle inputs
+    (outputs of earlier notebooks). None if absent."""
+    from .config import ARTIFACTS_DIR
+    for root in (Path(ARTIFACTS_DIR), Path("/kaggle/input")):
+        if root.exists():
+            hits = sorted(root.rglob(name))
+            if hits:
+                return hits[0]
+    return None
+
+
+def find_artifacts(pattern: str) -> list:
+    """All files matching a glob pattern (e.g. 'valid_*.parquet'), from the first root that has any."""
+    from .config import ARTIFACTS_DIR
+    for root in (Path(ARTIFACTS_DIR), Path("/kaggle/input")):
+        if root.exists():
+            hits = sorted(root.rglob(pattern))
+            if hits:
+                return hits
+    return []

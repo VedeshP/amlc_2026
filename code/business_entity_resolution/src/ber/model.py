@@ -28,6 +28,7 @@ DEFAULT_PARAMS = {
     "min_child_weight": 5,
     "reg_lambda": 1.0,
     "max_bin": 256,
+    "seed": 42,
 }
 
 
@@ -74,6 +75,58 @@ def train_xgb(train: pl.DataFrame, valid: pl.DataFrame | None, features: list, p
     print(f"trained on {train.height:,} pairs in {time.time() - t:.0f}s (device={p['device']}, "
           f"best_iteration={best_iteration(booster)})")
     return booster
+
+
+class ShardIter(xgb.DataIter):
+    """Streams parquet feature shards into XGBoost one at a time.
+
+    With xgb.QuantileDMatrix, each shard is binned into 1-byte histogram indices as it arrives,
+    so peak RAM is one shard, not the full float32 matrix (which crashed notebook 05).
+    """
+
+    def __init__(self, paths, features: list, label: str | None = "label"):
+        self.paths, self.features, self.label, self._i = list(paths), features, label, 0
+        super().__init__()
+
+    def next(self, input_data):
+        if self._i == len(self.paths):
+            return False
+        df = pl.read_parquet(self.paths[self._i])
+        kw = {"label": df[self.label].to_numpy()} if self.label else {}
+        input_data(data=to_matrix(df, self.features), feature_names=self.features, **kw)
+        self._i += 1
+        return True
+
+    def reset(self):
+        self._i = 0
+
+
+def train_xgb_shards(train_paths, valid_paths, features: list, params: dict | None = None,
+                     num_boost_round: int = 3000, early_stopping_rounds: int = 150, verbose_eval: int = 100):
+    """Like train_xgb, but from feature shards on disk (memory-safe for tens of millions of pairs)."""
+    p = {**DEFAULT_PARAMS, **(params or {}), "device": _device()}
+    t = time.time()
+    dtr = xgb.QuantileDMatrix(ShardIter(train_paths, features), max_bin=p.get("max_bin", 256))
+    evals = [(dtr, "train")]
+    if valid_paths:
+        evals.append((xgb.QuantileDMatrix(ShardIter(valid_paths, features), ref=dtr), "valid"))
+    print(f"quantised matrices built in {time.time() - t:.0f}s: train {dtr.num_row():,} x {dtr.num_col()}")
+    booster = xgb.train(p, dtr, num_boost_round=num_boost_round, evals=evals,
+                        early_stopping_rounds=early_stopping_rounds if valid_paths else None,
+                        verbose_eval=verbose_eval)
+    print(f"trained in {time.time() - t:.0f}s (device={p['device']}, best_iteration={best_iteration(booster)})")
+    return booster
+
+
+def predict_shards(booster, paths, features: list, keep=("source1_entity_id", "cand_id", "label")) -> pl.DataFrame:
+    """Predict every shard; returns the key columns (+ label if present) and `p`."""
+    out = []
+    for path in paths:
+        df = pl.read_parquet(path)
+        out.append(df.select([c for c in keep if c in df.columns])
+                     .with_columns(pl.Series("p", predict(booster, df, features), dtype=pl.Float32)))
+        del df
+    return pl.concat(out)
 
 
 def predict(booster, df: pl.DataFrame, features: list, batch: int = 2_000_000) -> np.ndarray:

@@ -14,6 +14,9 @@ Produced columns (see `normalize_frame`):
 import polars as pl
 from anyascii import anyascii
 
+# bump when the output of normalize_frame changes: cached parquets carry it in their name
+NORM_VERSION = "v2"
+
 # ------------------------------------------------------------------ vocab ---
 
 LEGAL_TOKENS = {
@@ -50,7 +53,18 @@ ADDR_CANON = {
     # French
     "rue": "r", "chemin": "ch", "impasse": "imp", "allee": "all",
     "quai": "qu", "cours": "cours", "faubourg": "fbg", "residence": "res",
+    # Indian city aliases (old / new / variant spellings seen in the data)
+    "calcutta": "kolkata", "madras": "chennai", "bombay": "mumbai", "bengaluru": "bangalore",
+    "trivandrum": "thiruvananthapuram", "ahmadabad": "ahmedabad", "vishakhapatnam": "visakhapatnam",
+    "vizag": "visakhapatnam", "gurugram": "gurgaon", "poona": "pune", "mysuru": "mysore",
+    "baroda": "vadodara", "cochin": "kochi", "calicut": "kozhikode", "banaras": "varanasi",
+    "benares": "varanasi", "allahabad": "prayagraj", "belgaum": "belagavi", "mangalore": "mangaluru",
+    "hubli": "hubballi", "gauhati": "guwahati", "simla": "shimla", "trichy": "tiruchirappalli",
+    "tiruchirapalli": "tiruchirappalli", "pondy": "puducherry",
 }
+
+# placeholder words that sources write instead of leaving a field empty
+ADDR_NOISE_TOKENS = {"null", "none", "nan"}
 
 US_STATES = {
     "alabama": "al", "alaska": "ak", "arizona": "az", "arkansas": "ar", "california": "ca",
@@ -79,7 +93,8 @@ IN_STATES = {
     "pondicherry": "py", "ladakh": "la",
     # common ASCII transliterations of native-script state names
     "mharastr": "mh", "uttr prdes": "up", "dilli": "dl", "tmilnatu": "tn",
-    "gujrat": "gj", "krnatk": "ka", "rajsthan": "rj", "bihar": "br",
+    "gujrat": "gj", "krnatk": "ka", "rajsthan": "rj", "bihar": "br", "keralam": "kl",
+    "pscimbng": "wb",
 }
 
 # ---------------------------------------------------------------- helpers ---
@@ -164,12 +179,27 @@ def _dedupe_chars(s: pl.Series) -> pl.Series:
     return s.replace(mapping)
 
 
+def _merge_letter_runs(s: pl.Series) -> pl.Series:
+    """Join runs of single-letter tokens: 'c i t cly' -> 'cit cly', 'm s raj' -> 'ms raj'.
+
+    'C.I.T.', 'C I T' and 'CIT' then give the same token. Needs a lookahead (unsupported by
+    polars regex), so Python `re` runs on the unique affected values only.
+    """
+    import re
+    rx = re.compile(r"\b([a-z]) (?=[a-z]\b)")
+    s = s.fill_null("")
+    uniq = s.filter(s.str.contains(r"\b[a-z] [a-z]\b")).unique()
+    if len(uniq) == 0:
+        return s
+    return s.replace(dict(zip(uniq.to_list(), (rx.sub(r"\1", u) for u in uniq.to_list()))))
+
+
 def addr_exprs(col: str = "_addr_ascii"):
+    """Cleaning only; state names and street words are canonicalised later in normalize_frame."""
     e = pl.col(col).str.to_lowercase()
     e = e.str.replace_all(r"#", " ").str.replace_all(r"\b(\d+)(st|nd|rd|th)\b", "${1}")
     norm = _base_clean(e)
     norm = norm.str.replace_all(r"\b0+(\d)", "${1}")  # 001712 -> 1712
-    # multi-word state names first (regex on word boundaries), then token canon
     return norm
 
 
@@ -189,11 +219,14 @@ def normalize_frame(df: pl.DataFrame) -> pl.DataFrame:
         transliterate(df["business_address"]).alias("_addr_ascii"),
     )
     df = df.with_columns(name_exprs().alias("name_norm"), addr_exprs().alias("_addr0"))
+    df = df.with_columns(_merge_letter_runs(df["name_norm"]).alias("name_norm"))
     df = df.with_columns(
         _squash(_drop_tokens(pl.col("name_norm"), LEGAL_TOKENS)).alias("name_core"),
-        _squash(_replace_phrases(pl.col("_addr0"), {**US_STATES, **IN_STATES, **ADDR_CANON}))
-        .alias("addr_norm"),
+        _squash(_drop_tokens(_replace_phrases(pl.col("_addr0"), {**US_STATES, **IN_STATES, **ADDR_CANON}),
+                             ADDR_NOISE_TOKENS)).alias("addr_norm"),
     )
+    # after canonicalisation, so 'north west' (-> 'n w') and 'N.W.' both end up as 'nw'
+    df = df.with_columns(_merge_letter_runs(df["addr_norm"]).alias("addr_norm"))
     # empty core (name was only legal tokens) -> fall back to full normalised name
     df = df.with_columns(
         pl.when(pl.col("name_core") == "").then(pl.col("name_norm"))

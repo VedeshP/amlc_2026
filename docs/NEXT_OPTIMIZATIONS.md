@@ -4,7 +4,11 @@ Backlog of improvements to implement. Each item: why, what, how we'll know it wo
 
 ---
 
-## 1. Rule-based baseline (notebook 04, new section)
+> **Status (2026-09-26):** items 1 and 2 are implemented in pipeline v2 (`docs/PIPELINE_v2.md`):
+> rule baseline = notebook 14 + `ber/rules.py`; normalisation quirks fixed in `ber/normalize.py` v2.
+> Still open: full-scale numbers from the Kaggle runs.
+
+## 1. Rule-based baseline (notebook 14, `ber/rules.py`)
 
 **Why.** It gives a floor the ML model must clearly beat, measures how much the model adds, and
 documents the "why ML" argument for `Documentation_template.md`.
@@ -43,12 +47,14 @@ The `name_skel`-only number is inflated. The tiny pool has only 40k records; the
 
 ## 2. Normalisation quirks found while reading `normalize.py`
 
-- Dotted abbreviations are collapsed only in names (`l.l.c. -> llc`), not addresses:
+- [done] Dotted abbreviations are collapsed only in names (`l.l.c. -> llc`), not addresses:
   `C.I.T. Colony -> c i t cly`, while `CIT Colony -> cit cly`. Apply the same rule in `addr_exprs`.
-- The stale comment at the end of `addr_exprs` says state/street replacement happens there; it
+- [done] The stale comment at the end of `addr_exprs` says state/street replacement happens there; it
   happens in `normalize_frame` via `_replace_phrases`.
 - State/street maps apply to any token (`Washington Ave -> wa ave`, `North -> n`). Both sides are
   treated the same, so usually harmless; check in error analysis whether it creates look-alikes.
+- [done, new] `null`/`none`/`nan` placeholder tokens in addresses; Indian city aliases
+  (`calcutta`/`kolkata`, `bengaluru`/`bangalore` …); domain-style names get `name_nosp_*` features.
 - `name_skel` drops all digits (`7 eleven` = `11 eleven`); other name features keep them.
 
 Measure each change with `blocking_report` (pair recall / oracle F0.5) before keeping it.

@@ -5,6 +5,8 @@
     python tools/kaggle_run.py --status 03_blocking
     python tools/kaggle_run.py --fetch 03_blocking                        # -> kaggle_runs/03_blocking/
     python tools/kaggle_run.py notebooks/01_eda.ipynb --cpu               # push, wait, fetch
+    python tools/kaggle_run.py notebooks/12_train.ipynb --no-wait --sources alice:10_candidates_train
+                                                   # attach a teammate's notebook output (shared with you)
 
 No code dataset is needed: at push time the whole `ber` package
 (code/business_entity_resolution/src/ber/*.py) is written into an extra first cell of the
@@ -65,6 +67,13 @@ def code_cell() -> str:
     )
 
 
+def source_ref(s: str) -> str:
+    """'10_candidates_train' -> '<you>/amlc-10-candidates-train';
+    'teammate:10_candidates_train' -> 'teammate/amlc-10-candidates-train' (their notebook, shared with you)."""
+    owner, _, name = s.rpartition(":")
+    return f"{owner or USER}/{slug(name)}"
+
+
 def build(nb_path: Path, gpu=True, internet=True, sources=()) -> Path:
     name = nb_path.stem
     d = BUILD / name
@@ -78,7 +87,7 @@ def build(nb_path: Path, gpu=True, internet=True, sources=()) -> Path:
         "language": "python", "kernel_type": "notebook", "is_private": True,
         "enable_gpu": gpu, "enable_internet": internet,
         "dataset_sources": [CFG["data_dataset"]], "competition_sources": [],
-        "kernel_sources": [f"{USER}/{slug(s)}" for s in sources],
+        "kernel_sources": [source_ref(s) for s in sources],
     }
     (d / "kernel-metadata.json").write_text(json.dumps(meta, indent=2))
     return d
@@ -115,7 +124,8 @@ if __name__ == "__main__":
     ap.add_argument("--cpu", action="store_true", help="run without GPU")
     ap.add_argument("--no-wait", action="store_true", help="push and return immediately")
     ap.add_argument("--sources", nargs="*", default=[],
-                    help="earlier notebooks whose /kaggle/working output to attach, e.g. 03_blocking")
+                    help="earlier notebooks whose /kaggle/working output to attach, e.g. 03_blocking "
+                         "or owner:03_blocking for a teammate's notebook")
     ap.add_argument("--build-only", action="store_true", help="write kaggle_build/<name>/ but do not push")
     ap.add_argument("--status")
     ap.add_argument("--fetch")

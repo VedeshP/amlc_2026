@@ -4,14 +4,15 @@ import time
 import polars as pl
 
 from .config import ARTIFACTS_DIR
-from .io import load_source
-from .normalize import normalize_frame
+from .io import find_artifact, load_source
+from .normalize import NORM_VERSION, normalize_frame
 
 
 def normalized_source(split: str, source: int, refresh: bool = False) -> pl.DataFrame:
-    path = ARTIFACTS_DIR / f"norm_{split}_S{source}.parquet"
-    if path.exists() and not refresh:
-        return pl.read_parquet(path)
+    path = ARTIFACTS_DIR / f"norm_{NORM_VERSION}_{split}_S{source}.parquet"
+    cached = path if path.exists() else find_artifact(path.name)   # e.g. an attached notebook's output
+    if cached is not None and not refresh:
+        return pl.read_parquet(cached)
     t = time.time()
     df = normalize_frame(load_source(split, source))
     df.write_parquet(path)

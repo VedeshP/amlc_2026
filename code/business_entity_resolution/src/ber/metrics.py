@@ -106,3 +106,13 @@ def blocking_report(truth, cand, beta=BETA, truth_col="matches", cand_col="candi
     if n_pool:
         rep["reduction_ratio"] = 1 - n_pairs / (pe.height * n_pool)
     return rep
+
+
+def fbeta_from_counts(beta=BETA) -> pl.Expr:
+    """Per-entity F-beta from integer columns n_true, n_pred, tp (same edge cases as the metric)."""
+    b2 = beta * beta
+    t, p, tp = pl.col("n_true"), pl.col("n_pred"), pl.col("tp")
+    f = (1 + b2) * tp / (p + b2 * t)          # = (1+b2)PR/(b2 P + R) with P=tp/p, R=tp/t
+    return (pl.when((t == 0) & (p == 0)).then(1.0)
+              .when((t == 0) | (p == 0) | (tp == 0)).then(0.0)
+              .otherwise(f))

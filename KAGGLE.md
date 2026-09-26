@@ -9,6 +9,10 @@ to `/kaggle/working/ber_src`. Every push therefore carries your current code. Th
 
 All commands run from the repo root (`B:\new_projects\amlc_2026`).
 
+> **Current pipeline: v2 (notebooks 10–14).** Run order, dependencies, and how teammates attach each
+> other's outputs (`--sources owner:name`) are in `docs/PIPELINE_v2.md`. The commands below for 01–04
+> still work; 04/05 are superseded.
+
 ## Push (upload + start a run)
 
 ```bash

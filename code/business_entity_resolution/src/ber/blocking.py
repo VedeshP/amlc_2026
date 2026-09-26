@@ -253,6 +253,17 @@ def topk_dense_torch(qe: np.ndarray, pe: np.ndarray, k: int, device: str = "cuda
 
 # --------------------------------------------------------------- blockers ---
 
+# Named pool subsets for targeted blockers. A blocker restricted to a small slice of the pool
+# finds matches that a full-pool top-k ranks too low (dev run, 50k S1, on top of v1 production):
+#   addr_empty : ~3% of the pool; 70% of the US misses have an empty pool address
+#   name_native: pool names written in Indic scripts; most India S2 misses
+NON_ASCII = r"[^\x00-\x7F]"
+POOL_FILTERS = {
+    "addr_empty": lambda: pl.col("addr_norm").fill_null("") == "",
+    "name_native": lambda: pl.col("business_name").fill_null("").str.contains(NON_ASCII),
+}
+
+
 @dataclass
 class TfidfKnnBlocker:
     name: str
@@ -266,6 +277,7 @@ class TfidfKnnBlocker:
     mem_gb: float = 5.0             # per-device working memory for one query batch
     topk_chunk: int = 4096          # two-stage GPU top-k chunk (0 = single torch.topk)
     n_features: int = 2 ** 21
+    pool_filter: str | None = None  # key of POOL_FILTERS: search only that slice of the pool
 
     def _resolve(self):
         engine = self.engine
@@ -279,6 +291,8 @@ class TfidfKnnBlocker:
     def run(self, s1: pl.DataFrame, pool: pl.DataFrame, verbose=True) -> pl.DataFrame:
         t0 = time.time()
         engine, devices = self._resolve()
+        if self.pool_filter:
+            pool = pool.filter(POOL_FILTERS[self.pool_filter]())
         out = []
         for country, src, q_df, p_df in _iter_country_src(s1, pool):
             t1 = time.time()
@@ -643,12 +657,22 @@ def default_blockers_v1(top_k: int = 50, use_dense: bool = False, use_keyjoin: b
         TfidfKnnBlocker("nameaddr_char", "name_core+addr_norm", "char_wb", (3, 3), top_k,
                         max_df_ratio=char_max_df),
     ]
+    bank += targeted_blockers_v2(top_k)
     if use_keyjoin:
         bank += [KeyJoinBlocker("key_addr_bigram", "addr_bigrams", top_k=min(top_k, 20), max_df=50),
                  KeyJoinBlocker("key_name_x_num", "name_x_num", top_k=min(top_k, 20), max_df=50)]
     if use_dense:
         bank.append(DenseEmbeddingBlocker("dense_minilm", top_k=top_k))
     return bank
+
+
+def targeted_blockers_v2(top_k: int = 10):
+    """Blockers on small pool slices (see POOL_FILTERS); cheap because the pool is small."""
+    return [
+        TfidfKnnBlocker("noaddr_name_char", "name_core", "char_wb", (3, 3), top_k, pool_filter="addr_empty"),
+        TfidfKnnBlocker("native_skeladdr", "name_skel+addr_norm", "char_wb", (3, 3), top_k,
+                        pool_filter="name_native"),
+    ]
 
 
 # Chosen from the first Kaggle dev run (50k S1 queries vs the full pool):
@@ -663,3 +687,16 @@ PRODUCTION_CHAR_MAX_DF = None
 def production_pipeline_v1(char_max_df: float | None = PRODUCTION_CHAR_MAX_DF) -> "BlockingPipeline":
     bank = [b for b in default_blockers_v1(char_max_df=char_max_df) if b.name in PRODUCTION_BUDGETS_V1]
     return BlockingPipeline(bank, dict(PRODUCTION_BUDGETS_V1))
+
+
+# v2 = v1 + targeted blockers. Local re-run of the 03 dev sample (50k S1, v1 normalisation):
+#   v1 production               recall 0.9633, 27.9 cands/S1
+#   + noaddr_name_char@3        +0.52 pt recall, +4.0 cands/S1
+#   + native_skeladdr@3         +0.37 pt recall, +4.0 cands/S1
+# Raising nameaddr_char 10 -> 15 instead gives only +0.35 pt for +9.5 cands/S1.
+PRODUCTION_BUDGETS_V2 = {**PRODUCTION_BUDGETS_V1, "noaddr_name_char": 3, "native_skeladdr": 3}
+
+
+def production_pipeline_v2() -> "BlockingPipeline":
+    bank = [b for b in default_blockers_v1() if b.name in PRODUCTION_BUDGETS_V2]
+    return BlockingPipeline(bank, dict(PRODUCTION_BUDGETS_V2))
