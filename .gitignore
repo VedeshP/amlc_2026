@@ -216,3 +216,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- AMLC 2026 ---
+student_resource/dataset/
+artifacts/
+output/
+.DS_Store
+kaggle_build/
+kaggle_runs/

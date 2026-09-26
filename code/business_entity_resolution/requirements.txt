@@ -1,0 +1,10 @@
+polars>=1.30
+pyarrow>=15
+numpy>=1.26
+scipy>=1.11
+scikit-learn>=1.4
+lightgbm>=4.3
+rapidfuzz>=3.9
+anyascii>=0.3.2
+sparse_dot_topn>=1.1
+joblib>=1.3
