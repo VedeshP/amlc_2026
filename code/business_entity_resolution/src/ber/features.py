@@ -176,7 +176,7 @@ def slim_inputs(df: pl.DataFrame) -> pl.DataFrame:
 
 
 def build_feature_shards(cand: pl.DataFrame, s1: pl.DataFrame, pool: pl.DataFrame, out_dir, prefix: str,
-                         chunk_s1: int = 100_000, verbose: bool = True) -> list:
+                         chunk_s1: int = 100_000, verbose: bool = True, ctx=None) -> list:
     """build_features in chunks of S1 entities, each chunk written to its own parquet shard.
 
     Chunking by S1 is exact (group statistics only look inside one S1). Peak memory is one
@@ -194,7 +194,7 @@ def build_feature_shards(cand: pl.DataFrame, s1: pl.DataFrame, pool: pl.DataFram
     for i in range(0, len(ids), chunk_s1):
         part = cand.join(pl.DataFrame({"source1_entity_id": ids.slice(i, chunk_s1)}),
                          on="source1_entity_id", how="semi")
-        X = build_features(part, s1, pool)
+        X = build_features(part, s1, pool) if ctx is None else build_features_v3(part, s1, pool, *ctx)
         X = X.with_columns(pl.col(feature_names(X)).cast(pl.Float32))
         path = out_dir / f"{prefix}_{i // chunk_s1:03d}.parquet"
         X.write_parquet(path)
@@ -214,3 +214,117 @@ def shard_feature_names(paths) -> list:
             if c not in names:
                 names.append(c)
     return names
+
+
+# ---------------------------------------------------------------- v3 context ---
+#
+# Evidence from the train data (fold-0 error analysis):
+#  * 26% of pool records belong to no S1: decoys = copies of a business with a changed legal
+#    suffix, house number or an extra word. name_core deletes the suffix, so it is kept here
+#    as a separate "legal form" signal.
+#  * half the missed true pairs have an empty pool address and a name shared by several S1s:
+#    "how many S1s carry this name" decides them (name frequency).
+#  * renamed records get invented words ('Dovamira') that never occur in any S1 name.
+#  * house numbers differ by typos in true pairs and by edits in decoys: numeric distance.
+
+LEGAL_CANON = {
+    "inc": "inc", "incorporated": "inc", "llc": "llc", "ltd": "ltd", "limited": "ltd", "limitet": "ltd",
+    "limitid": "ltd", "li": "ltd", "corp": "corp", "corporation": "corp", "co": "co", "company": "co",
+    "pvt": "pvt", "private": "pvt", "praivet": "pvt", "praibhet": "pvt", "piraivet": "pvt", "privet": "pvt",
+    "prayvet": "pvt", "pra": "pvt", "pvtltd": "pvt", "llp": "llp", "elelpi": "llp", "eleelpi": "llp",
+    "lp": "lp", "pllc": "pllc", "pc": "pc", "plc": "plc", "pa": "pa", "opc": "opc",
+    "sarl": "sarl", "sas": "sas", "sasu": "sasu", "sa": "sa", "sci": "sci", "eurl": "eurl", "snc": "snc",
+}
+
+
+def _legal_set(col: str) -> pl.Expr:
+    return (pl.col(col).str.split(" ").list.eval(pl.element().replace_strict(LEGAL_CANON, default=None))
+              .list.drop_nulls().list.unique().list.sort())
+
+
+def context_features(s1: pl.DataFrame, pool: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Per-record frequency / novelty features over the WHOLE split (all S1, all pool records).
+
+    Returns (ctx_s1 keyed by entity_id, ctx_pool keyed by entity_id). Computed once per split;
+    counts are per country, so they work unchanged on France.
+    """
+    def cnt(df, key, name):
+        return (df.filter(pl.col(key) != "").group_by("country", key).agg(pl.len().cast(pl.Float32).alias(name)))
+
+    s1n = s1.select("entity_id", "country", "name_core", "name_skel", "addr_norm")
+    pln = pool.select("entity_id", "country", "name_core", "name_skel", "addr_norm")
+    s1_name, s1_skel, s1_addr = cnt(s1n, "name_core", "c1"), cnt(s1n, "name_skel", "c2"), cnt(s1n, "addr_norm", "c3")
+    p_name, p_addr = cnt(pln, "name_core", "c4"), cnt(pln, "addr_norm", "c5")
+
+    ctx_s1 = (s1n.join(s1_name, on=["country", "name_core"], how="left")
+                 .join(s1_skel, on=["country", "name_skel"], how="left")
+                 .join(s1_addr, on=["country", "addr_norm"], how="left")
+                 .join(p_name, on=["country", "name_core"], how="left")
+                 .select("entity_id",
+                         pl.col("c1").alias("s1_name_s1cnt"), pl.col("c2").alias("s1_skel_s1cnt"),
+                         pl.col("c3").alias("s1_addr_s1cnt"), pl.col("c4").alias("s1_name_poolcnt")))
+    # vocabulary of words used in S1 names (per country): invented rename words are absent from it
+    vocab = (s1n.select("country", pl.col("name_core").str.split(" ").alias("w")).explode("w")
+                .filter(pl.col("w").str.len_chars() > 1).unique())
+    ptok = (pln.select("entity_id", "country", pl.col("name_core").str.split(" ").alias("w")).explode("w")
+               .filter(pl.col("w").str.len_chars() > 1))
+    novel = (ptok.join(vocab.with_columns(pl.lit(1).alias("known")), on=["country", "w"], how="left")
+                 .group_by("entity_id").agg((1 - pl.col("known").fill_null(0).mean()).cast(pl.Float32).alias("pool_novel_share"),
+                                            pl.len().cast(pl.Float32).alias("pool_name_nword")))
+    ctx_pool = (pln.join(s1_name, on=["country", "name_core"], how="left")
+                   .join(s1_skel, on=["country", "name_skel"], how="left")
+                   .join(s1_addr, on=["country", "addr_norm"], how="left")
+                   .join(p_name, on=["country", "name_core"], how="left")
+                   .join(p_addr, on=["country", "addr_norm"], how="left")
+                   .join(novel, on="entity_id", how="left")
+                   .select("entity_id",
+                           pl.col("c1").alias("pool_name_s1cnt"), pl.col("c2").alias("pool_skel_s1cnt"),
+                           pl.col("c3").alias("pool_addr_s1cnt"), pl.col("c4").alias("pool_name_poolcnt"),
+                           pl.col("c5").alias("pool_addr_poolcnt"), "pool_novel_share", "pool_name_nword"))
+    return ctx_s1, ctx_pool
+
+
+def add_v3_features(X: pl.DataFrame, raw: pl.DataFrame, ctx_s1: pl.DataFrame, ctx_pool: pl.DataFrame) -> pl.DataFrame:
+    """X: build_features output; raw: (source1_entity_id, cand_id, name_norm_l/_r, addr_num_l/_r).
+    Joined on the pair keys, so row order does not matter."""
+    leg = raw.select(_legal_set("name_norm_l").alias("gl"), _legal_set("name_norm_r").alias("gr"))
+    nl, nr = leg["gl"].list.len().to_numpy().copy(), leg["gr"].list.len().to_numpy().copy()
+    inter = leg.select(pl.col("gl").list.set_intersection("gr").list.len())["gl"].to_numpy()
+    a = raw["addr_num_l"].str.split(" ").list.first().fill_null("")
+    b = raw["addr_num_r"].str.split(" ").list.first().fill_null("")
+    both = ((a != "") & (b != "")).to_numpy()
+    ai = a.str.extract(r"^(\d+)").cast(pl.Float64, strict=False).to_numpy()
+    bi = b.str.extract(r"^(\d+)").cast(pl.Float64, strict=False).to_numpy()
+    absdiff = np.abs(ai - bi)
+    lev = _cpdist(a, b, distance.Levenshtein.distance)
+    lev[~both] = np.nan
+    prefix = (a.str.starts_with(b) | b.str.starts_with(a)).cast(pl.Float32).to_numpy().copy()
+    prefix[~both] = np.nan
+    f = raw.select("source1_entity_id", "cand_id").with_columns(
+        pl.Series("legal_n_l", nl, dtype=pl.Float32), pl.Series("legal_n_r", nr, dtype=pl.Float32),
+        pl.Series("legal_same", (nl > 0) & (nr > 0) & (inter == nl) & (inter == nr), dtype=pl.Float32),
+        pl.Series("legal_conflict", (nl > 0) & (nr > 0) & (inter == 0), dtype=pl.Float32),
+        pl.Series("legal_added", (nl == 0) & (nr > 0), dtype=pl.Float32),
+        pl.Series("num_absdiff", np.minimum(absdiff, 1e6), dtype=pl.Float32),
+        pl.Series("num_reldiff", absdiff / np.maximum(np.maximum(ai, bi), 1), dtype=pl.Float32),
+        pl.Series("num_lev", lev, dtype=pl.Float32),
+        pl.Series("num_prefix", prefix, dtype=pl.Float32),
+    )
+    X = (X.join(f, on=["source1_entity_id", "cand_id"], how="left")
+          .join(ctx_s1.rename({"entity_id": "source1_entity_id"}), on="source1_entity_id", how="left")
+          .join(ctx_pool.rename({"entity_id": "cand_id"}), on="cand_id", how="left"))
+    # ambiguity of the pair: how many S1s could claim a record with this name
+    return X.with_columns(
+        (pl.col("pool_name_s1cnt").fill_null(0) == 1).cast(pl.Float32).alias("pool_name_unique_s1"),
+        (pl.col("pool_novel_share") * (1 - pl.col("addr_norm_tset").fill_nan(None).fill_null(0) / 100))
+        .cast(pl.Float32).alias("novel_x_addrdiff"),
+    )
+
+
+def build_features_v3(pairs: pl.DataFrame, s1: pl.DataFrame, pool: pl.DataFrame,
+                      ctx_s1: pl.DataFrame, ctx_pool: pl.DataFrame) -> pl.DataFrame:
+    """v2 features + v3 decoy / frequency / novelty features (same row order as build_features)."""
+    X = build_features(pairs, s1, pool)
+    raw = attach_fields(pairs.select("source1_entity_id", "cand_id"), s1, pool).select(
+        "source1_entity_id", "cand_id", "name_norm_l", "name_norm_r", "addr_num_l", "addr_num_r")
+    return add_v3_features(X, raw, ctx_s1, ctx_pool)

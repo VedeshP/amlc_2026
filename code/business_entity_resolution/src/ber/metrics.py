@@ -116,3 +116,22 @@ def fbeta_from_counts(beta=BETA) -> pl.Expr:
     return (pl.when((t == 0) & (p == 0)).then(1.0)
               .when((t == 0) | (p == 0) | (tp == 0)).then(0.0)
               .otherwise(f))
+
+
+# test-set country mix (from notebook 11); France is unseen in train, so its share is spread over
+# the known countries in proportion when scoring validation
+TEST_COUNTRY_SHARE = {"India": 0.4675, "US": 0.3827, "France": 0.1498}
+
+
+def weighted_macro_fbeta(truth, pred, country: pl.DataFrame, shares: dict = TEST_COUNTRY_SHARE,
+                         beta=BETA, truth_col="matches", pred_col="matches") -> float:
+    """Macro F-beta with each country re-weighted to its share of the test set.
+
+    country: DataFrame(source1_entity_id, country). Countries absent from the evaluation set
+    (France in validation) are dropped and the remaining shares renormalised.
+    """
+    pe = _per_entity(truth, pred, beta, truth_col, pred_col).join(country, on="source1_entity_id", how="left")
+    by = pe.group_by("country").agg(pl.col("fbeta").mean())
+    present = {c: shares[c] for c in by["country"].to_list() if c in shares}
+    tot = sum(present.values())
+    return float(sum(present[c] / tot * f for c, f in by.iter_rows() if c in present))
