@@ -29,6 +29,7 @@ NUM_BOOST_ROUND, EARLY_STOP = 4000, 100
 MAX_K = 12
 THRESHOLDS = [0.4, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85]
 MATCH_DIR = ARTIFACTS_DIR / "matching_v3"; MATCH_DIR.mkdir(parents=True, exist_ok=True)
+MODEL_FILE = "xgb_v3.json"
 FEAT_DIR = ARTIFACTS_DIR / "features_v3"
 """),
 ("code", r"""
@@ -65,12 +66,41 @@ del s1_s, pool_s, ctx; gc.collect()
 FEATS = FE.shard_feature_names(shards["train"])
 print(f"{len(FEATS)} features in {time.time()-t:.0f}s")
 """),
-("md", "## 2. Train"),
+("md", "## 2. Train (in a separate process: if it runs out of memory the notebook survives and retries smaller)"),
 ("code", r"""
-# early stopping on the first validation shard only: both quantised matrices live on the GPU (T4, 15 GB)
-booster = M.train_xgb_shards(shards["train"], shards["valid"][:1], FEATS, XGB_PARAMS,
-                             num_boost_round=NUM_BOOST_ROUND, early_stopping_rounds=EARLY_STOP)
-M.save(booster, FEATS, MATCH_DIR / "xgb_v3.json")
+import subprocess
+job = ARTIFACTS_DIR / "train_job.json"
+script = ARTIFACTS_DIR / "train_job.py"
+script.write_text(
+    "import sys, json\n"
+    f"sys.path.insert(0, {str(SRC)!r})\n"
+    "from ber import model as M\n"
+    f"cfg = json.load(open({str(job)!r}))\n"
+    "p = dict(cfg['params']); p.update(cfg.get('extra', {}))\n"
+    "b = M.train_xgb_shards(cfg['train'], cfg['valid'], cfg['feats'], p,\n"
+    "                       num_boost_round=cfg['rounds'], early_stopping_rounds=cfg['early'])\n"
+    "M.save(b, cfg['feats'], cfg['out'])\n"
+    "print('TRAIN_OK', flush=True)\n")
+attempts = [
+    ("gpu, all shards", shards["train"], {}),
+    ("gpu, half the shards, 64 bins", shards["train"][::2], {"max_bin": 64}),
+    ("cpu, a third of the shards", shards["train"][::3], {"device": "cpu", "max_bin": 64}),
+]
+model_path = MATCH_DIR / MODEL_FILE
+for name, tr_paths, extra in attempts:
+    json.dump({"train": [str(p_) for p_ in tr_paths], "valid": [str(p_) for p_ in shards["valid"][:1]],
+               "feats": FEATS, "params": XGB_PARAMS, "extra": extra, "rounds": NUM_BOOST_ROUND,
+               "early": EARLY_STOP, "out": str(model_path)}, open(job, "w"))
+    print(f"== training attempt: {name} ({len(tr_paths)} shards)", flush=True)
+    r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    print(r.stdout[-4000:], r.stderr[-2000:], flush=True)
+    if r.returncode == 0 and "TRAIN_OK" in r.stdout:
+        print(f"== trained with: {name}")
+        break
+    print(f"== attempt failed (return code {r.returncode})")
+else:
+    raise RuntimeError("all training attempts failed")
+booster, _ = M.load(model_path)
 print(M.importance(booster, 40))
 for p_ in shards["train"]:
     p_.unlink()
