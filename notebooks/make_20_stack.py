@@ -102,6 +102,7 @@ fp = pvd.filter(pl.col("pred") & (pl.col("label") == 0)).height
 fn = pvd.filter(~pl.col("pred") & (pl.col("label") == 1)).height
 n_true = gt_va["matches"].list.len().sum()
 print(f"remaining errors: FP {fp:,} | FN in candidates {fn:,} | true pairs not in candidates {n_true - pvd['label'].sum():,}")
+pvd.select(KEYS + ["label", bestcol, "pred"]).rename({bestcol: "pf"}).write_parquet(OUT_DIR / "final_valid_decisions.parquet")
 json.dump({"best": best, "valid": rep, "all": res.to_dicts(), "fp": fp, "fn": fn, "features": FEATS},
           open(OUT_DIR / "decision_stack.json", "w"), indent=1, default=str)
 res
