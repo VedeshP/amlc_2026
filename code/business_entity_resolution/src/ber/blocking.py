@@ -700,3 +700,20 @@ PRODUCTION_BUDGETS_V2 = {**PRODUCTION_BUDGETS_V1, "noaddr_name_char": 3, "native
 def production_pipeline_v2() -> "BlockingPipeline":
     bank = [b for b in default_blockers_v1() if b.name in PRODUCTION_BUDGETS_V2]
     return BlockingPipeline(bank, dict(PRODUCTION_BUDGETS_V2))
+
+
+# v4 add-ons (validation, on top of v2 candidates):
+#   native_skelnum@5  : India native-script names + shortened addresses ("No.87, Bangalore") ->
+#                       name skeleton + address NUMBERS only: +0.30 pt pair recall, +3.6 cands/S1
+#   noaddr_name_skel@3: empty-address pool, skeleton variant: +0.11 pt, +3.4 cands/S1
+def addon_blockers_v4():
+    return [
+        TfidfKnnBlocker("native_skelnum", "name_skel+addr_num", "char_wb", (2, 3), 5, pool_filter="name_native"),
+        TfidfKnnBlocker("noaddr_name_skel", "name_skel", "char_wb", (2, 3), 3, pool_filter="addr_empty"),
+    ]
+
+
+def production_pipeline_v4() -> "BlockingPipeline":
+    """v2 pipeline + v4 add-ons (used to re-block France with normalisation v3)."""
+    bank = [b for b in default_blockers_v1() if b.name in PRODUCTION_BUDGETS_V2] + addon_blockers_v4()
+    return BlockingPipeline(bank, {**PRODUCTION_BUDGETS_V2, **{b.name: b.top_k for b in addon_blockers_v4()}})

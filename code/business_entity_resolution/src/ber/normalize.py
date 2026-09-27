@@ -15,7 +15,7 @@ import polars as pl
 from anyascii import anyascii
 
 # bump when the output of normalize_frame changes: cached parquets carry it in their name
-NORM_VERSION = "v2"
+NORM_VERSION = "v3"
 
 # ------------------------------------------------------------------ vocab ---
 
@@ -52,7 +52,7 @@ ADDR_CANON = {
     "extension": "extn", "ext": "extn", "industrial": "ind", "estate": "est",
     # French
     "rue": "r", "chemin": "ch", "impasse": "imp", "allee": "all",
-    "quai": "qu", "cours": "cours", "faubourg": "fbg", "residence": "res",
+    "quai": "qu", "q": "qu", "cours": "crs", "faubourg": "fbg", "residence": "res",
     # Indian city aliases (old / new / variant spellings seen in the data)
     "calcutta": "kolkata", "madras": "chennai", "bombay": "mumbai", "bengaluru": "bangalore",
     "trivandrum": "thiruvananthapuram", "ahmadabad": "ahmedabad", "vishakhapatnam": "visakhapatnam",
@@ -62,6 +62,19 @@ ADDR_CANON = {
     "hubli": "hubballi", "gauhati": "guwahati", "simla": "shimla", "trichy": "tiruchirappalli",
     "tiruchirapalli": "tiruchirappalli", "pondy": "puducherry",
 }
+
+# France (test only): pool addresses name the departement ("Loire-Atlantique", "Gironde", "Nord"),
+# S1 addresses the region ("Pays de la Loire", ...). Both map to one region code.
+FR_ADMIN = {
+    "pays de la loire": "pdl", "loire atlantique": "pdl", "maine et loire": "pdl", "vendee": "pdl",
+    "sarthe": "pdl", "mayenne": "pdl",
+    "nouvelle aquitaine": "naq", "gironde": "naq", "landes": "naq", "dordogne": "naq",
+    "lot et garonne": "naq", "pyrenees atlantiques": "naq", "charente maritime": "naq",
+    "hauts de france": "hdf", "nord": "hdf", "pas de calais": "hdf", "somme": "hdf", "aisne": "hdf",
+    "oise": "hdf", "ile de france": "idf",
+}
+# French filler words, 'N°' (anyascii 'ndeg') and 'No' (pool only), country name, cedex
+FR_ADDR_DROP = {"de", "la", "le", "les", "des", "du", "d", "l", "ndeg", "no", "n", "france", "cedex"}
 
 # placeholder words that sources write instead of leaving a field empty
 ADDR_NOISE_TOKENS = {"null", "none", "nan"}
@@ -225,6 +238,10 @@ def normalize_frame(df: pl.DataFrame) -> pl.DataFrame:
         _squash(_drop_tokens(_replace_phrases(pl.col("_addr0"), {**US_STATES, **IN_STATES, **ADDR_CANON}),
                              ADDR_NOISE_TOKENS)).alias("addr_norm"),
     )
+    fr = pl.col("country") == "France"
+    df = df.with_columns(
+        pl.when(fr).then(_squash(_drop_tokens(_replace_phrases(pl.col("addr_norm"), FR_ADMIN), FR_ADDR_DROP)))
+          .otherwise(pl.col("addr_norm")).alias("addr_norm"))
     # after canonicalisation, so 'north west' (-> 'n w') and 'N.W.' both end up as 'nw'
     df = df.with_columns(_merge_letter_runs(df["addr_norm"]).alias("addr_norm"))
     # empty core (name was only legal tokens) -> fall back to full normalised name
