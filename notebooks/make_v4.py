@@ -30,6 +30,7 @@ build("15_gbdt_v4.ipynb", cells_from("make_15_gbdt_v3.py", [
     ('find_artifact(f"candidates_{r}.parquet")', 'find_artifact(f"candidates_{r}_v4.parquet")'),
     ('assert all(paths.values()), "attach 10_candidates_train and 11_candidates_test"',
      'assert all(paths.values()), "attach 18_blocking_addon"'),
+    ("TRAIN_S1_FRAC = 1.0", "TRAIN_S1_FRAC = 0.75"),
     ('"matching_v3"', '"matching_v4"'), ('"features_v3"', '"features_v4"'),
     ('"xgb_v3.json"', '"xgb_v4.json"'), ('"decision_v3.json"', '"decision_v4.json"'),
     ('"pred_valid_v3.parquet"', '"pred_valid_v4.parquet"'), ('"pred_test_v3.parquet"', '"pred_test_v4.parquet"'),

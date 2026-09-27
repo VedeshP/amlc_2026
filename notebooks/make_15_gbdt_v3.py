@@ -21,6 +21,7 @@ Outputs (`artifacts/matching_v3/`): `xgb_v3.json`, `decision_v3.json`, `pred_val
 ("code", r"""
 # ------------------------------------------------------------------ config ---
 FEATURE_CHUNK_S1 = 60_000
+TRAIN_S1_FRAC = 1.0        # share of training S1s used for the GBDT (memory: training builds one quantised matrix)
 TEST_CHUNK_S1 = 100_000
 XGB_PARAMS = {"learning_rate": 0.1, "max_depth": 9, "min_child_weight": 20, "reg_lambda": 5.0,
               "colsample_bytree": 0.7, "subsample": 0.8}
@@ -54,6 +55,10 @@ del s1_all, pool; gc.collect()
 shards = {}
 for role in ("train", "valid"):
     cand = pl.read_parquet(paths[role])
+    if role == "train" and TRAIN_S1_FRAC < 1:
+        keep = cand.select("source1_entity_id").unique().sample(fraction=TRAIN_S1_FRAC, seed=3)
+        cand = cand.join(keep, on="source1_entity_id", how="semi")
+    print(f"{role}: {cand.height:,} pairs", flush=True)
     shards[role] = FE.build_feature_shards(cand, s1_s, pool_s, FEAT_DIR, role, chunk_s1=FEATURE_CHUNK_S1, ctx=ctx)
     del cand; gc.collect()
 del s1_s, pool_s, ctx; gc.collect()
