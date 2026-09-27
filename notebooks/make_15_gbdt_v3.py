@@ -44,26 +44,47 @@ print(paths)
 assert all(paths.values()), "attach 10_candidates_train and 11_candidates_test"
 sample_ids = pl.read_parquet(find_artifact("sample_ids.parquet"))
 """),
-("md", "## 1. Train/valid features (v2 + v3) → shards"),
+("md", "## 1. Train/valid features (v2 + v3) → shards, in a separate process (all its memory is returned when it exits)"),
 ("code", r"""
+import subprocess
+from ber.normalize import NORM_VERSION
+fjob, fres, fscript = ARTIFACTS_DIR / "feat_job.json", ARTIFACTS_DIR / "feat_result.json", ARTIFACTS_DIR / "feat_job.py"
+json.dump({"paths": {r: str(paths[r]) for r in ("train", "valid")}, "feat_dir": str(FEAT_DIR), "chunk": FEATURE_CHUNK_S1,
+           "frac": TRAIN_S1_FRAC, "result": str(fres)}, open(fjob, "w"))
+fscript.write_text(
+    "import sys, json, gc, time\n"
+    f"sys.path.insert(0, {str(SRC)!r})\n"
+    "import polars as pl\n"
+    "from ber.data import normalized_split\n"
+    "from ber import features as FE\n"
+    f"cfg = json.load(open({str(fjob)!r}))\n"
+    "t = time.time()\n"
+    "s1_all, pool = normalized_split('train')\n"
+    "ctx = FE.context_features(s1_all, pool)\n"
+    "s1_s, pool_s = FE.slim_inputs(s1_all), FE.slim_inputs(pool)\n"
+    "del s1_all, pool; gc.collect()\n"
+    "print(f'inputs ready in {time.time()-t:.0f}s', flush=True)\n"
+    "out = {}\n"
+    "for role in ('train', 'valid'):\n"
+    "    lf = pl.scan_parquet(cfg['paths'][role])\n"
+    "    if role == 'train' and cfg['frac'] < 1:\n"
+    "        keep = lf.select('source1_entity_id').unique().collect().sample(fraction=cfg['frac'], seed=3)\n"
+    "        lf = lf.filter(pl.col('source1_entity_id').is_in(keep['source1_entity_id'].implode()))\n"
+    "    cand = lf.collect()\n"
+    "    print(f'{role}: {cand.height:,} pairs', flush=True)\n"
+    "    out[role] = [str(p) for p in FE.build_feature_shards(cand, s1_s, pool_s, cfg['feat_dir'], role,\n"
+    "                                                         chunk_s1=cfg['chunk'], ctx=ctx)]\n"
+    "    del cand; gc.collect()\n"
+    "json.dump(out, open(cfg['result'], 'w'))\n"
+    "print('FEATURES_OK', flush=True)\n")
 t = time.time()
-s1_all, pool = normalized_split("train")
-ctx = FE.context_features(s1_all, pool)
-print(f"context features in {time.time()-t:.0f}s")
-s1_s, pool_s = FE.slim_inputs(s1_all), FE.slim_inputs(pool)
-country_tr = s1_all.select(pl.col("entity_id").alias("source1_entity_id"), "country")
-del s1_all, pool; gc.collect()
-shards = {}
-for role in ("train", "valid"):
-    cand = pl.read_parquet(paths[role])
-    if role == "train" and TRAIN_S1_FRAC < 1:
-        keep = cand.select("source1_entity_id").unique().sample(fraction=TRAIN_S1_FRAC, seed=3)
-        cand = cand.join(keep, on="source1_entity_id", how="semi")
-    print(f"{role}: {cand.height:,} pairs", flush=True)
-    shards[role] = FE.build_feature_shards(cand, s1_s, pool_s, FEAT_DIR, role, chunk_s1=FEATURE_CHUNK_S1, ctx=ctx)
-    del cand; gc.collect()
-del s1_s, pool_s, ctx; gc.collect()
+r = subprocess.run([sys.executable, str(fscript)], capture_output=True, text=True)
+print(r.stdout[-3000:], r.stderr[-3000:], flush=True)
+assert r.returncode == 0 and "FEATURES_OK" in r.stdout, f"feature process failed (return code {r.returncode})"
+shards = {k: [Path(p_) for p_ in v] for k, v in json.load(open(fres)).items()}
 FEATS = FE.shard_feature_names(shards["train"])
+country_tr = (pl.read_parquet(find_artifact(f"norm_{NORM_VERSION}_train_S1.parquet"), columns=["entity_id", "country"])
+                .rename({"entity_id": "source1_entity_id"}))
 print(f"{len(FEATS)} features in {time.time()-t:.0f}s")
 """),
 ("md", "## 2. Train (in a separate process: if it runs out of memory the notebook survives and retries smaller)"),
@@ -145,11 +166,11 @@ ids_te, pool_ids = s1_te["entity_id"], pool_te["entity_id"]
 country_te = s1_te.select(pl.col("entity_id").alias("source1_entity_id"), "country")
 s1_s, pool_s = FE.slim_inputs(s1_te), FE.slim_inputs(pool_te)
 del s1_te, pool_te; gc.collect()
-wide_te = pl.read_parquet(paths["test"]).drop("label", strict=False)
-cand_ids = wide_te["source1_entity_id"].unique(maintain_order=True)
+cand_ids = pl.scan_parquet(paths["test"]).select("source1_entity_id").unique(maintain_order=True).collect()["source1_entity_id"]
 preds = []
 for i in range(0, len(cand_ids), TEST_CHUNK_S1):
-    part = wide_te.join(pl.DataFrame({"source1_entity_id": cand_ids.slice(i, TEST_CHUNK_S1)}), on="source1_entity_id", how="semi")
+    part = (pl.scan_parquet(paths["test"]).filter(pl.col("source1_entity_id").is_in(cand_ids.slice(i, TEST_CHUNK_S1).implode()))
+              .collect().drop("label", strict=False))
     X = FE.build_features_v3(part, s1_s, pool_s, *ctx_te)
     preds.append(X.select("source1_entity_id", "cand_id").with_columns(pl.Series("p", M.predict(booster, X, FEATS), dtype=pl.Float32)))
     print(f"  chunk {i // TEST_CHUNK_S1}: {part.height:,} pairs ({time.time()-t:.0f}s)", flush=True)
@@ -157,7 +178,7 @@ for i in range(0, len(cand_ids), TEST_CHUNK_S1):
 pred_te = D.exclusive_assignment(pl.concat(preds), "p", "p_excl")
 pred_te.write_parquet(MATCH_DIR / "pred_test_v3.parquet")
 sub_te = apply_rule(pred_te, ids_te)
-cand_lists = B.candidate_lists(wide_te, ids_te)
+cand_lists = B.candidate_lists(pl.read_parquet(paths["test"], columns=["source1_entity_id", "cand_id"]), ids_te)
 problems = check_id_lists(sub_te, "matches", ids_te.to_list(), pool_ids) + check_id_lists(cand_lists, "candidates", ids_te.to_list(), pool_ids)
 print("format problems:", problems or "none")
 write_matching_results(sub_te, OUTPUT_DIR / "matching_results.tsv")

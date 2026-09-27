@@ -109,7 +109,8 @@ def train_xgb_shards(train_paths, valid_paths, features: list, params: dict | No
     dtr = xgb.QuantileDMatrix(ShardIter(train_paths, features), max_bin=p.get("max_bin", 256))
     evals = [(dtr, "train")]
     if valid_paths:
-        evals.append((xgb.QuantileDMatrix(ShardIter(valid_paths, features), ref=dtr), "valid"))
+        evals.append((xgb.QuantileDMatrix(ShardIter(valid_paths, features), ref=dtr,
+                                          max_bin=p.get("max_bin", 256)), "valid"))
     print(f"quantised matrices built in {time.time() - t:.0f}s: train {dtr.num_row():,} x {dtr.num_col()}")
     booster = xgb.train(p, dtr, num_boost_round=num_boost_round, evals=evals,
                         early_stopping_rounds=early_stopping_rounds if valid_paths else None,
