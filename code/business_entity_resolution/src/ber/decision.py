@@ -85,3 +85,29 @@ def decide_expected_f(df: pl.DataFrame, s1_ids, prob_col: str = "p", max_k: int 
         keep.append(part.filter(pl.Series(part["pos"].to_numpy() < best_k[codes])))
     kept = pl.concat(keep) if keep else d.head(0)
     return pairs_to_lists(kept, s1_ids, id_col="cand_id", out="matches")
+
+
+def decide_rule(df: pl.DataFrame, s1_ids, rule: dict, prob_col: str) -> pl.DataFrame:
+    """Threshold-family decision rules (validated on the same grid for every model):
+      {"kind": "thr",  "t": t}            keep p >= t
+      {"kind": "src",  "t2": a, "t3": b}  separate thresholds for S2 and S3 candidates
+      {"kind": "gate", "g": g, "a": a}    keep the S1's best candidate if p >= g, the others if p >= a
+    """
+    p = pl.col(prob_col)
+    if rule["kind"] == "thr":
+        keep = p >= rule["t"]
+    elif rule["kind"] == "src":
+        keep = pl.when(pl.col("cand_id").str.starts_with("S2-")).then(p >= rule["t2"]).otherwise(p >= rule["t3"])
+    elif rule["kind"] == "gate":
+        best = p == p.max().over("source1_entity_id")
+        keep = pl.when(best).then(p >= rule["g"]).otherwise(p >= rule["a"])
+    else:
+        raise ValueError(rule)
+    return pairs_to_lists(df.filter(keep), s1_ids, id_col="cand_id", out="matches")
+
+
+def rule_grid(ts=(0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85)) -> list:
+    g = [{"kind": "thr", "t": t} for t in ts]
+    g += [{"kind": "src", "t2": a, "t3": b} for a in ts for b in ts if a != b]
+    g += [{"kind": "gate", "g": x, "a": y} for x in (0.3, 0.4, 0.5, 0.6, 0.7) for y in ts if y > x]
+    return g

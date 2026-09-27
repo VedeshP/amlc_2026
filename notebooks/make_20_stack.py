@@ -80,20 +80,24 @@ pv = pv.with_columns(pl.coalesce("q_lr", "p").alias("p_lr"), pl.coalesce("q_st",
 pv = D.exclusive_assignment(D.exclusive_assignment(pv, "p_lr", "p_lr_excl"), "p_st", "p_st_excl")
 rows = []
 for col in ("p_lr_excl", "p_st_excl"):
-    for t_ in THRESHOLDS:
-        sub = D.decide_threshold(pv, ids_va, t_, col)
-        rows.append({"prob": col, "rule": f"threshold {t_}", "F0.5": macro_fbeta(gt_va, sub),
+    for r_ in D.rule_grid():
+        sub = D.decide_rule(pv, ids_va, r_, col)
+        rows.append({"prob": col, "rule": json.dumps(r_), "F0.5": macro_fbeta(gt_va, sub),
                      "F0.5_testmix": weighted_macro_fbeta(gt_va, sub, cty_va)})
 res = pl.DataFrame(rows).sort("F0.5_testmix", descending=True)
 best = res.row(0, named=True)
+best_rule = json.loads(best["rule"])
+for kind in ("thr", "src", "gate"):
+    print(kind, res.filter(pl.col("rule").str.contains(f'"kind": "{kind}"')).row(0, named=True))
 print("best:", best)
 print("best logistic blend:", res.filter(pl.col("prob") == "p_lr_excl").row(0, named=True))
-rep = score_report(gt_va, D.decide_threshold(pv, ids_va, float(best["rule"].split()[1]), best["prob"]), by=cty_va)
+rep = score_report(gt_va, D.decide_rule(pv, ids_va, best_rule, best["prob"]), by=cty_va)
 print(json.dumps({k: (round(v, 5) if isinstance(v, float) else v) for k, v in rep.items()}, indent=1, default=str))
 
 # where the remaining validation loss is (small summary instead of downloading predictions)
 bestcol = best["prob"]
-pvd = pv.with_columns((pl.col(bestcol) >= float(best["rule"].split()[1])).alias("pred"))
+chosen = D.decide_rule(pv, ids_va, best_rule, bestcol).explode("matches").drop_nulls().rename({"matches": "cand_id"})
+pvd = pv.join(chosen.with_columns(pl.lit(True).alias("pred")), on=KEYS, how="left").with_columns(pl.col("pred").fill_null(False))
 fp = pvd.filter(pl.col("pred") & (pl.col("label") == 0)).height
 fn = pvd.filter(~pl.col("pred") & (pl.col("label") == 1)).height
 n_true = gt_va["matches"].list.len().sum()
@@ -136,7 +140,7 @@ else:
 pt = pl.read_parquet(find_artifact("pred_test_v4.parquet"), columns=KEYS + ["p"])
 pt = pt.join(band_p, on=KEYS, how="left").with_columns(pl.coalesce("q", "p").alias("pf"))
 pt = D.exclusive_assignment(pt, "pf", "pf_excl")
-sub_te = D.decide_threshold(pt, ids_te, float(best["rule"].split()[1]), "pf_excl")
+sub_te = D.decide_rule(pt, ids_te, best_rule, "pf_excl")
 cand_lists = B.candidate_lists(pl.read_parquet(cand_path, columns=KEYS), ids_te)
 problems = check_id_lists(sub_te, "matches", ids_te.to_list(), pool_ids) + check_id_lists(cand_lists, "candidates", ids_te.to_list(), pool_ids)
 subset_ok = sub_te.join(cand_lists, on="source1_entity_id").select(
