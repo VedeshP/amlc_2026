@@ -48,11 +48,11 @@ build("17_blend_v4.ipynb", cells_from("make_17_blend_submit.py", [
      'ce_dir = ce_dirs[0] if ce_dirs else None'),
     ('assert pv and pt and ce_dir, "attach 15_gbdt_v3 and 16_crossenc_train"\nloaded = CE.load_model(str(ce_dir))',
      'assert pv and pt and ce_dir, "attach 15_gbdt_v4 and 16_crossenc_train"\n'
-     'models = [CE.load_model(str(d)) for d in ce_dirs]\nprint("cross-encoders:", ce_dirs)\n'
-     'ce_predict = lambda df: np.mean([CE.predict(df, m) for m in models], axis=0)'),
-    ('band = band.with_columns(pl.Series("ce", CE.predict(band, loaded)))',
-     'band = band.with_columns(pl.Series("ce", ce_predict(band)))'),
-    ('    ce = CE.predict(band, loaded)', '    ce = ce_predict(band)'),
+     'models = [CE.load_model(str(d)) for d in ce_dirs]\nprint("cross-encoders:", ce_dirs)'),
+    ('ce_all = [CE.predict(band, loaded)]\nband = band.with_columns',
+     'ce_all = [CE.predict(band, m) for m in models]\nband = band.with_columns'),
+    ('ce_all = [CE.predict(band, loaded)]\nce = np.mean',
+     'ce_all = [CE.predict(band, m) for m in models]\nce = np.mean'),
     ('find_artifact("candidates_test.parquet")', 'find_artifact("candidates_test_v4.parquet")'),
 ]))
 

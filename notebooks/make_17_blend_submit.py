@@ -50,7 +50,10 @@ pred_va = pl.read_parquet(pv)
 band = pred_va.filter((pl.col("p") >= LO) & (pl.col("p") <= HI))
 print(f"valid band: {band.height:,} of {pred_va.height:,} pairs ({band.height / pred_va.height:.1%})")
 band = CE.pair_texts(band, s1_raw, pool_raw)
-band = band.with_columns(pl.Series("ce", CE.predict(band, loaded)))
+ce_all = [CE.predict(band, loaded)]
+band = band.with_columns(pl.Series("ce", np.mean(ce_all, axis=0)))
+band.select("source1_entity_id", "cand_id", "label", "p", "ce").with_columns(
+    *[pl.Series(f"ce_{i}", a) for i, a in enumerate(ce_all)]).write_parquet(OUT_DIR / "valid_band_ce.parquet")
 print(f"cross-encoder on valid band in {time.time()-t:.0f}s")
 
 X = np.c_[logit(band["p"].to_numpy()), logit(band["ce"].to_numpy())]
@@ -110,11 +113,14 @@ country_te = s1_te.select(pl.col("entity_id").alias("source1_entity_id"), "count
 s1_raw, pool_raw = (d.select("entity_id", "business_name", "business_address") for d in (s1_te, pool_te))
 del s1_te, pool_te; gc.collect()
 pred_te = pl.read_parquet(pt).select("source1_entity_id", "cand_id", "p")
+band = pred_te.filter((pl.col("p") >= LO) & (pl.col("p") <= HI))
+print(f"test band: {band.height:,} of {pred_te.height:,} pairs ({band.height / pred_te.height:.1%})")
+band = CE.pair_texts(band, s1_raw, pool_raw)
+ce_all = [CE.predict(band, loaded)]
+ce = np.mean(ce_all, axis=0)
+band.select("source1_entity_id", "cand_id", "p").with_columns(
+    pl.Series("ce", ce), *[pl.Series(f"ce_{i}", a) for i, a in enumerate(ce_all)]).write_parquet(OUT_DIR / "test_band_ce.parquet")
 if best["prob"].startswith("p_blend"):
-    band = pred_te.filter((pl.col("p") >= LO) & (pl.col("p") <= HI))
-    print(f"test band: {band.height:,} of {pred_te.height:,} pairs ({band.height / pred_te.height:.1%})")
-    band = CE.pair_texts(band, s1_raw, pool_raw)
-    ce = CE.predict(band, loaded)
     band = band.select("source1_entity_id", "cand_id").with_columns(
         pl.Series("pb", blend.predict_proba(np.c_[logit(band["p"].to_numpy()), logit(ce)])[:, 1]))
     band.write_parquet(OUT_DIR / "test_band_blend.parquet")
