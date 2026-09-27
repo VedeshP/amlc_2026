@@ -251,8 +251,13 @@ def context_features(s1: pl.DataFrame, pool: pl.DataFrame) -> tuple[pl.DataFrame
     def cnt(df, key, name):
         return (df.filter(pl.col(key) != "").group_by("country", key).agg(pl.len().cast(pl.Float32).alias(name)))
 
-    s1n = s1.select("entity_id", "country", "name_core", "name_skel", "addr_norm")
-    pln = pool.select("entity_id", "country", "name_core", "name_skel", "addr_norm")
+    # name + legal form: separates same-named S1s ("Surya Power Pvt Ltd" vs "Surya Power LLP"); decides many
+    # empty-address pool records, which almost always belong to one of the same-named S1s
+    legal_key = _legal_set("name_norm").list.join(" ").alias("legal_key")
+    s1n = s1.select("entity_id", "country", "name_core", "name_skel", "addr_norm", legal_key)
+    pln = pool.select("entity_id", "country", "name_core", "name_skel", "addr_norm", legal_key)
+    s1_nl = (s1n.filter(pl.col("name_core") != "").group_by("country", "name_core", "legal_key")
+                .agg(pl.len().cast(pl.Float32).alias("c6")))
     s1_name, s1_skel, s1_addr = cnt(s1n, "name_core", "c1"), cnt(s1n, "name_skel", "c2"), cnt(s1n, "addr_norm", "c3")
     p_name, p_addr = cnt(pln, "name_core", "c4"), cnt(pln, "addr_norm", "c5")
 
@@ -260,9 +265,11 @@ def context_features(s1: pl.DataFrame, pool: pl.DataFrame) -> tuple[pl.DataFrame
                  .join(s1_skel, on=["country", "name_skel"], how="left")
                  .join(s1_addr, on=["country", "addr_norm"], how="left")
                  .join(p_name, on=["country", "name_core"], how="left")
+                 .join(s1_nl, on=["country", "name_core", "legal_key"], how="left")
                  .select("entity_id",
                          pl.col("c1").alias("s1_name_s1cnt"), pl.col("c2").alias("s1_skel_s1cnt"),
-                         pl.col("c3").alias("s1_addr_s1cnt"), pl.col("c4").alias("s1_name_poolcnt")))
+                         pl.col("c3").alias("s1_addr_s1cnt"), pl.col("c4").alias("s1_name_poolcnt"),
+                         pl.col("c6").alias("s1_namelegal_s1cnt")))
     # vocabulary of words used in S1 names (per country): invented rename words are absent from it
     vocab = (s1n.select("country", pl.col("name_core").str.split(" ").alias("w")).explode("w")
                 .filter(pl.col("w").str.len_chars() > 1).unique())
@@ -277,7 +284,8 @@ def context_features(s1: pl.DataFrame, pool: pl.DataFrame) -> tuple[pl.DataFrame
                    .join(p_name, on=["country", "name_core"], how="left")
                    .join(p_addr, on=["country", "addr_norm"], how="left")
                    .join(novel, on="entity_id", how="left")
-                   .select("entity_id",
+                   .join(s1_nl, on=["country", "name_core", "legal_key"], how="left")
+                   .select("entity_id", pl.col("c6").alias("pool_namelegal_s1cnt"),
                            pl.col("c1").alias("pool_name_s1cnt"), pl.col("c2").alias("pool_skel_s1cnt"),
                            pl.col("c3").alias("pool_addr_s1cnt"), pl.col("c4").alias("pool_name_poolcnt"),
                            pl.col("c5").alias("pool_addr_poolcnt"), "pool_novel_share", "pool_name_nword"))
@@ -316,6 +324,10 @@ def add_v3_features(X: pl.DataFrame, raw: pl.DataFrame, ctx_s1: pl.DataFrame, ct
     # ambiguity of the pair: how many S1s could claim a record with this name
     return X.with_columns(
         (pl.col("pool_name_s1cnt").fill_null(0) == 1).cast(pl.Float32).alias("pool_name_unique_s1"),
+        (pl.col("pool_namelegal_s1cnt").fill_null(0) == 1).cast(pl.Float32).alias("pool_namelegal_unique_s1"),
+        # the pool record's name+legal form points to exactly one S1 and it is this one
+        ((pl.col("pool_namelegal_s1cnt").fill_null(0) == 1) & (pl.col("legal_same") == 1)).cast(pl.Float32)
+        .alias("namelegal_unique_match"),
         (pl.col("pool_novel_share") * (1 - pl.col("addr_norm_tset").fill_nan(None).fill_null(0) / 100))
         .cast(pl.Float32).alias("novel_x_addrdiff"),
     )
