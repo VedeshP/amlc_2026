@@ -27,7 +27,8 @@ import nbformat
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = json.loads((ROOT / "tools" / "kaggle_config.json").read_text())
-USER = CFG["user"]
+# a second account: BER_KAGGLE_USER=<name> + KAGGLE_CONFIG_DIR=<folder with its kaggle.json>
+USER = os.environ.get("BER_KAGGLE_USER", CFG["user"])
 PKG = ROOT / "code" / "business_entity_resolution" / "src"
 BUILD = ROOT / "kaggle_build"
 RUNS = ROOT / "kaggle_runs"
