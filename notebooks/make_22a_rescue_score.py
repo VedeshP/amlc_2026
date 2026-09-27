@@ -15,8 +15,8 @@ Outputs: `artifacts/rescue/valid_new.parquet` (with label) and `test_new.parquet
 ("code", SETUP),
 ("code", r"""
 # ------------------------------------------------------------------ config (set from the probe, notebook 21) ---
-TFIDF_SHORT_K = 8          # TF-IDF name+address among short-address pool records; 0 = off
-DENSE_K = 5                # dense MiniLM retrieval over the whole India pool; 0 = off
+TFIDF_SHORT_K = 5          # TF-IDF name+address among short-address pool records (probe 21: 18% of India misses)
+DENSE_K = 0                # dense MiniLM retrieval: off (probe 21: 8% of misses at 7 pairs/S1 vs 18% at 4.6 for TF-IDF)
 DENSE_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 OUT = ARTIFACTS_DIR / "rescue"; OUT.mkdir(parents=True, exist_ok=True)
 """),
