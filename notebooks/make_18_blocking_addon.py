@@ -57,28 +57,45 @@ for role in ("train", "valid"):
     del old, new; gc.collect()
 del s1_all, pool, add, q; gc.collect()
 """),
-("md", "## 2. Test: add-ons for US/India, full re-blocking for France"),
+("md", "## 2. Test: add-ons for US/India, full re-blocking for France (one country at a time: memory)"),
 ("code", r"""
 t = time.time()
 s1_te, pool_te = normalized_split("test")
-old = pl.read_parquet(find_artifact("candidates_test.parquet")).drop("label", strict=False)
-fr_ids = s1_te.filter(pl.col("country") == "France").select(pl.col("entity_id").alias("source1_entity_id"))
-q = s1_te.filter(pl.col("country") != "France")
-add = B.build_wide(B.run_blockers(addons, q, pool_te.filter(pl.col("country") != "France")))
-rest = merge(old.join(fr_ids, on="source1_entity_id", how="anti"), add)
-fr = B.production_pipeline_v4().run(s1_te.filter(pl.col("country") == "France"), pool_te.filter(pl.col("country") == "France"))
-wide_te = pl.concat([rest, fr], how="diagonal_relaxed")
-wide_te.write_parquet(ARTIFACTS_DIR / "candidates_test_v4.parquet")
-print(f"test: {old.height:,} -> {wide_te.height:,} pairs ({wide_te.height / s1_te.height:.1f}/S1) in {time.time()-t:.0f}s")
-print("France pairs before/after:", old.join(fr_ids, on="source1_entity_id", how="semi").height, fr.height)
+keep = ["entity_id", "country", "src", "business_name", "name_core", "name_skel", "addr_norm", "addr_num"]
+s1_te = s1_te.select([c for c in keep if c in s1_te.columns])
+pool_te = pool_te.select(keep)
+gc.collect()
+old_path = find_artifact("candidates_test.parquet")
+parts, n_old, n_new = [], 0, 0
+for country in sorted(s1_te["country"].unique().to_list()):
+    q = s1_te.filter(pl.col("country") == country)
+    p_ = pool_te.filter(pl.col("country") == country)
+    ids = q.select(pl.col("entity_id").alias("source1_entity_id"))
+    old = pl.scan_parquet(old_path).join(ids.lazy(), on="source1_entity_id", how="semi").collect().drop("label", strict=False)
+    if country == "France":
+        w = B.production_pipeline_v4().run(q, p_)
+    else:
+        w = merge(old, B.build_wide(B.run_blockers(addons, q, p_)))
+    path = ARTIFACTS_DIR / f"_cand_test_v4_{country}.parquet"
+    w.write_parquet(path)
+    parts.append(path)
+    n_old, n_new = n_old + old.height, n_new + w.height
+    print(f"== {country}: {old.height:,} -> {w.height:,} pairs ({time.time()-t:.0f}s)", flush=True)
+    del q, p_, old, w; gc.collect()
+ids_te, pool_ids = s1_te["entity_id"], pool_te["entity_id"]
+del s1_te, pool_te; gc.collect()
+out = ARTIFACTS_DIR / "candidates_test_v4.parquet"
+pl.concat([pl.scan_parquet(p_) for p_ in parts], how="diagonal_relaxed").sink_parquet(out)
+for p_ in parts:
+    p_.unlink()
+print(f"test: {n_old:,} -> {n_new:,} pairs ({n_new / len(ids_te):.1f}/S1) in {time.time()-t:.0f}s")
 
-ids_te = s1_te["entity_id"]
-cand_lists = B.candidate_lists(wide_te, ids_te)
-problems = check_id_lists(cand_lists, "candidates", ids_te.to_list(), pool_te["entity_id"])
+cand_lists = B.candidate_lists(pl.read_parquet(out, columns=["source1_entity_id", "cand_id"]), ids_te)
+problems = check_id_lists(cand_lists, "candidates", ids_te.to_list(), pool_ids)
 print("format problems:", problems or "none")
 assert not problems
 write_candidate_pairs(cand_lists, OUTPUT_DIR / "candidate_pairs.tsv")
-report["test_pairs"] = {"before": old.height, "after": wide_te.height}
+report["test_pairs"] = {"before": n_old, "after": n_new}
 json.dump(report, open(ARTIFACTS_DIR / "blocking_report_v4.json", "w"), indent=1, default=str)
 """),
 ]
