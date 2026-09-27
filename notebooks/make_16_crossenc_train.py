@@ -17,6 +17,8 @@ where the GBDT is unsure. Output: `artifacts/ce_xlmr/` (model + tokenizer) for n
 N_S1_TRAIN = 120_000     # S1 entities whose candidates become training pairs
 N_S1_VALID = 5_000
 NEG_PER_S1 = 6           # hardest non-matches per S1 (by best blocker score)
+MODEL_NAME = "FacebookAI/xlm-roberta-base"
+SEED = 1
 EPOCHS, BATCH, LR, MAX_LEN = 1, 64, 3e-5, 96
 TIME_BUDGET_H = 3.0      # stop training after this and save anyway
 OUT = ARTIFACTS_DIR / "ce_xlmr"
@@ -45,15 +47,16 @@ def hard_pairs(role, n_s1, seed):
     df = pl.concat([cand.filter(pl.col("label") == 1), neg]).select("source1_entity_id", "cand_id", "label")
     return CE.pair_texts(df, s1_raw, pool_raw).sample(fraction=1.0, shuffle=True, seed=seed)
 
-tr = hard_pairs("train", N_S1_TRAIN, 1)
+tr = hard_pairs("train", N_S1_TRAIN, SEED)
 va = hard_pairs("valid", N_S1_VALID, 2)
 print(f"train pairs {tr.height:,} (pos {tr['label'].mean():.2f}) | valid pairs {va.height:,}")
 print(tr.head(5).select("text_a", "text_b", "label"))
 """),
 ("code", r"""
-loaded = CE.train(tr, OUT, epochs=EPOCHS, bs=BATCH, lr=LR, max_len=MAX_LEN, valid=va,
+loaded = CE.train(tr, OUT, model_name=MODEL_NAME, epochs=EPOCHS, bs=BATCH, lr=LR, max_len=MAX_LEN, valid=va,
                   time_budget_s=TIME_BUDGET_H * 3600)
 """),
 ]
 
-build("16_crossenc_train.ipynb", cells)
+if __name__ == "__main__":
+    build("16_crossenc_train.ipynb", cells)
