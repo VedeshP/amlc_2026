@@ -67,7 +67,8 @@ print(f"{len(FEATS)} features in {time.time()-t:.0f}s")
 """),
 ("md", "## 2. Train"),
 ("code", r"""
-booster = M.train_xgb_shards(shards["train"], shards["valid"], FEATS, XGB_PARAMS,
+# early stopping on the first validation shard only: both quantised matrices live on the GPU (T4, 15 GB)
+booster = M.train_xgb_shards(shards["train"], shards["valid"][:1], FEATS, XGB_PARAMS,
                              num_boost_round=NUM_BOOST_ROUND, early_stopping_rounds=EARLY_STOP)
 M.save(booster, FEATS, MATCH_DIR / "xgb_v3.json")
 print(M.importance(booster, 40))
