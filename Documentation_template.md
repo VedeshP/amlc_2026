@@ -13,8 +13,9 @@ run on GPU (including blockers restricted to small pool slices such as empty-add
 XGBoost pair classifier with ~130 similarity, frequency and "decoy" features, two fine-tuned multilingual
 cross-encoders (xlm-roberta-base, MIT) that re-read the uncertain ~3% of pairs as raw text, and a LightGBM stacker
 that combines both. Decisions enforce "each Source 2/3 record belongs to at most one Source 1 entity" and use
-source-specific thresholds tuned for macro F0.5 on a validation set re-weighted to the test country mix.
-Validation macro F0.5: **0.9845** (0.9834 re-weighted to the test country mix).
+source-specific thresholds tuned for macro F0.5 on a validation set re-weighted to the test country mix. A final
+"rescue" step adds India matches found by an extra short-address blocker and confirmed by the cross-encoder.
+Validation macro F0.5: **0.9852** (0.9843 re-weighted to the test country mix); leaderboard **0.9805**.
 
 ---
 
@@ -66,7 +67,10 @@ with the pair features, so the model learns when to trust the text model.
   | `native_skeladdr` | skeleton + address | native-script names | 3 |
   | `native_skelnum` | skeleton + address numbers | native-script names | 5 |
 
-- **Candidate pairs generated:** 82,282,265 for the test set (47.5 per S1), in `output/candidate_pairs.tsv`.
+- **Rescue blocker (India):** TF-IDF name + address among pool records with short addresses (≤ 8 words), top 5;
+  its new pairs are scored only by the cross-encoder (see §4).
+- **Candidate pairs generated:** 86,044,441 for the test set (82,282,265 from the main blockers + 3,762,176 from the
+  rescue blocker; ~49.7 per S1), in `output/candidate_pairs.tsv`.
 - **How you ensured true matches were not lost:** every blocker was measured on a labelled validation sample
   (pair recall and the "oracle" F0.5 of a perfect matcher restricted to the candidates); budgets were chosen by a
   greedy recall-per-candidate search, and targeted blockers were added where the missed pairs concentrated
@@ -99,6 +103,8 @@ with the pair features, so the model learns when to trust the text model.
 **Threshold selection method:** each S2/S3 record is kept only by its most probable S1 (exclusive assignment); then
 source-specific thresholds (S2 0.75, S3 0.80) chosen by grid search maximising macro F0.5 on validation, with
 countries re-weighted to the test mix. Threshold, S2/S3-specific and gate/add-on rules were all compared.
+Rescued India pairs (found only by the short-address blocker) are added when the cross-encoder score is ≥ 0.98 and
+their pool record is not matched to any S1 yet; the 0.98 cut-off was chosen on validation.
 
 ---
 
@@ -114,7 +120,12 @@ countries re-weighted to the test mix. Threshold, S2/S3-specific and gate/add-on
   | + decoy / frequency features (v3) | 0.9772 |
   | + one cross-encoder, logistic blend | 0.9814 |
   | + targeted blockers, France normalisation, two cross-encoders (v4) | 0.9833 |
-  | + stacking + S2/S3 thresholds (final) | **0.9845** |
+  | + stacking + S2/S3 thresholds | 0.9845 |
+  | + India rescue blocker scored by the cross-encoder (final) | **0.9852** |
+
+  Leaderboard: 0.959 (v2) → 0.976 (v3 + cross-encoder) → 0.9796 (v4 + stacking) → **0.9805** (+ rescue). The
+  leaderboard sits ~0.4 below the validation score re-weighted to the test mix; since US and India validate well,
+  this gap is attributed to France (test only, no labels), which we estimate at ~0.95.
 
 - **Common false positives (wrong merges):** decoys that differ from a business only by an added legal suffix at
   an identical address, and records of a second S1 at the same address with a near-identical name.
@@ -150,7 +161,9 @@ T4 x2) in this order:
 | 4 | `15_gbdt_v4` | XGBoost model and test probabilities |
 | 5 | `16c_crossenc_base2`, `16d_crossenc_v2` (from `16_crossenc_train`) | cross-encoders |
 | 6 | `17_blend_v4` | cross-encoder scores on the uncertain band |
-| 7 | `20_stack` | stacker, decision rule, `matching_results.tsv` + `candidate_pairs.tsv` |
+| 7 | `20_stack` | stacker, decision rule, final test probabilities |
+| 8 | `22a_rescue_score` | India rescue candidates scored by the cross-encoder |
+| 9 | `23_france_variants` | final `matching_results.tsv` (+ India rescue) and `candidate_pairs.tsv` |
 
 ### B. Additional Results
 
