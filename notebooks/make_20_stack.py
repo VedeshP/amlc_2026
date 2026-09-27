@@ -141,6 +141,7 @@ else:
 pt = pl.read_parquet(find_artifact("pred_test_v4.parquet"), columns=KEYS + ["p"])
 pt = pt.join(band_p, on=KEYS, how="left").with_columns(pl.coalesce("q", "p").alias("pf"))
 pt = D.exclusive_assignment(pt, "pf", "pf_excl")
+pt.select(KEYS + ["pf", "pf_excl"]).write_parquet(OUT_DIR / "final_test_probs.parquet")
 sub_te = D.decide_rule(pt, ids_te, best_rule, "pf_excl")
 cand_lists = B.candidate_lists(pl.read_parquet(cand_path, columns=KEYS), ids_te)
 problems = check_id_lists(sub_te, "matches", ids_te.to_list(), pool_ids) + check_id_lists(cand_lists, "candidates", ids_te.to_list(), pool_ids)
