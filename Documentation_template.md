@@ -1,8 +1,8 @@
 # ML Challenge 2026: Business Entity Resolution Solution Template
 
-**Team Name:** [Your Team Name]  
-**Team Members:** [List all team members]  
-**Submission Date:** 2026-09-27
+**Team Name:** Jo Aapki Iccha  
+**Team Members:** Harshal Sharma, Vedesh Pandya, Anuj Sharma, Jayneel Mahival  
+**Submission Date:** 2026-10-02
 
 ---
 
@@ -110,8 +110,9 @@ their pool record is not matched to any S1 yet; the 0.98 cut-off was chosen on v
 
 ## 5. Results & Error Analysis
 
-- **F_0.5 Score (macro), validation (100k fold-0 S1s, stratified):** **0.9845**; re-weighted to the test country
-  mix 0.9834; US 0.9875, India 0.9800; singletons 0.9921.
+- **F_0.5 Score (macro), validation (100k fold-0 S1s, stratified):** **0.9852** for the final pipeline (0.9843
+  re-weighted to the test country mix). Before the India rescue step: 0.9845 (re-weighted 0.9834; US 0.9875,
+  India 0.9800; singletons 0.9921).
 
   | Stage | Validation F0.5 |
   |---|---|
@@ -150,8 +151,10 @@ escape blocking and remain hard to match.
 ### A. Code Artefacts
 
 `code/business_entity_resolution/src/ber/`: `normalize`, `data`, `validation`, `metrics`, `blocking`, `features`,
-`model`, `crossenc`, `decision`, `rules`, `stage2`, `io`, `config`. The pipeline runs as notebooks (Kaggle,
-T4 x2) in this order:
+`model`, `crossenc`, `decision`, `rules`, `stage2`, `io`, `config`. The driver notebooks (and the `make_*.py`
+scripts that generate them) are in `code/business_entity_resolution/src/notebooks/`; exact run instructions and
+dependencies are in `code/business_entity_resolution/README.md` and `requirements.txt`. The pipeline runs as
+notebooks (Kaggle, T4 x2) in this order:
 
 | Step | Notebook | Output |
 |---|---|---|

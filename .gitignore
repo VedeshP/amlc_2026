@@ -224,3 +224,6 @@ output/
 .DS_Store
 kaggle_build/
 kaggle_runs/
+*_submission.zip
+/candidate_pairs.tsv
+/matching_results*.tsv
